@@ -4,6 +4,7 @@ import numpy as np
 import xgboost as xgb
 
 st.set_page_config(page_title="Revenue Leakage & Churn Command Center", layout="wide")
+[![Open in Streamlit](https://streamlit.io)](https://streamlit.app)
 
 # Core Audit & Prediction Pipeline Function
 def run_audit_and_churn_pipeline(raw_df):
