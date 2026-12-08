@@ -3,9 +3,30 @@ import pandas as pd
 import numpy as np
 import xgboost as xgb
 
-st.set_page_config(page_title="Revenue Leakage & Churn Command Center", layout="wide")
+# SEO-friendly page title, icon, and description
+st.set_page_config(
+    page_title="Revenue Leakage & Customer Churn Command Center | SaaS Billing Audit AI",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
-# Core Audit & Prediction Pipeline Function
+def recommend_next_action(row):
+    actions = []
+    if row["payment_status"] != "Paid":
+        actions.append("Retry Payment + Finance Outreach")
+    if row["discount_expired"] == 1 and row["discount_pct"] > 0:
+        actions.append("Remove Expired Discount & Re-issue Invoice")
+    if row["audit_overage_fee"] > 0 and row["actual_billed"] < (row["audit_expected_bill"] - 0.01):
+        actions.append("Bill Uncaptured Usage Overage")
+    if row["support_tickets"] >= 3:
+        actions.append("Assign Senior CSM + Escalate Support Tickets")
+    elif row["churn_probability"] >= 0.65:
+        actions.append("Executive Check-In + Loyalty Offer")
+    elif row["tenure_months"] < 6 and row["churn_probability"] >= 0.30:
+        actions.append("Trigger Guided Onboarding Call")
+    return " | ".join(actions) if actions else "Standard Automated Nurture"
+
 def run_audit_and_churn_pipeline(raw_df):
     df = raw_df.copy()
 
@@ -46,14 +67,10 @@ def run_audit_and_churn_pipeline(raw_df):
     base_df["audit_overage_units"] = (base_df["usage_units"] - base_df["plan"].map(plan_limit)).clip(lower=0)
     base_df["total_leakage"] = (base_df["expected_bill"] - base_df["collected_amount"]).clip(lower=0)
 
-    if "churned" in df.columns and df["churned"].nunique() > 1:
-        train_df = df
-    else:
-        train_df = base_df
+    train_df = df if ("churned" in df.columns and df["churned"].nunique() > 1) else base_df
 
     X_train = pd.get_dummies(train_df[features], drop_first=True)
     y_train = train_df["churned"]
-
     X_target = pd.get_dummies(df[features], drop_first=True).reindex(columns=X_train.columns, fill_value=0)
 
     imbalance_ratio = (y_train == 0).sum() / max((y_train == 1).sum(), 1)
@@ -67,7 +84,6 @@ def run_audit_and_churn_pipeline(raw_df):
     )
     model.fit(X_train, y_train)
 
-    # 3. Plain-English Explainability & Financial Risk
     def explain_churn_risk(row):
         drivers = []
         if row["support_tickets"] >= 3:
@@ -81,14 +97,16 @@ def run_audit_and_churn_pipeline(raw_df):
         return " + ".join(drivers) if drivers else "General Usage Pattern"
 
     df["churn_probability"] = model.predict_proba(X_target)[:, 1].round(3)
+    df["churn_score_100"] = (df["churn_probability"] * 100).round(1)
     df["churn_drivers"] = df.apply(explain_churn_risk, axis=1)
+    df["recommended_action"] = df.apply(recommend_next_action, axis=1)
     df["annual_expected_value"] = df["audit_expected_bill"] * 12
     df["annual_revenue_at_risk"] = (df["churn_probability"] * df["annual_expected_value"] + (df["total_leakage"] * 12)).round(2)
 
-    df["risk_tier"] = pd.cut(
-        df["churn_probability"],
-        bins=[-0.01, 0.30, 0.65, 1.01],
-        labels=["Low Risk", "Medium Risk", "High Risk"]
+    df["health_tier"] = pd.cut(
+        df["churn_score_100"],
+        bins=[-1, 20, 40, 60, 80, 101],
+        labels=["Healthy", "Watch", "At Risk", "High Risk", "Critical"]
     )
     return df
 
@@ -114,54 +132,77 @@ if uploaded_file is not None:
     df = run_audit_and_churn_pipeline(raw_input)
     st.sidebar.success(f"Analyzed {len(df):,} uploaded records!")
 else:
-    df = pd.read_csv("data/churn_and_leakage_action_plan.csv")
-    st.sidebar.info("Showing default dataset (1,000 accounts). Upload a file above to analyze custom data.")
+    base_raw = pd.read_csv("data/customer_billing.csv")
+    df = run_audit_and_churn_pipeline(base_raw)
+    st.sidebar.info("Showing live scored default dataset (1,000 accounts).")
 
 st.sidebar.divider()
 st.sidebar.header("2. Filter Accounts")
 selected_plans = st.sidebar.multiselect("Subscription Plan", options=df["plan"].unique(), default=df["plan"].unique())
-selected_tiers = st.sidebar.multiselect("Churn Risk Tier", options=["High Risk", "Medium Risk", "Low Risk"], default=["High Risk", "Medium Risk", "Low Risk"])
+selected_tiers = st.sidebar.multiselect("Customer Health Tier", options=["Critical", "High Risk", "At Risk", "Watch", "Healthy"], default=["Critical", "High Risk", "At Risk", "Watch", "Healthy"])
 only_leaking = st.sidebar.checkbox("Show Only Accounts with Revenue Leakage", value=False)
 
-filtered_df = df[(df["plan"].isin(selected_plans)) & (df["risk_tier"].isin(selected_tiers))]
+filtered_df = df[(df["plan"].isin(selected_plans)) & (df["health_tier"].isin(selected_tiers))]
 if only_leaking:
     filtered_df = filtered_df[filtered_df["total_leakage"] > 0]
 
 # --- MAIN DASHBOARD ---
-st.title("Revenue Leakage & Customer Churn Command Center")
-st.markdown("Automated billing audit, XGBoost churn risk scoring, and financial recovery prioritization.")
+st.title("📊 Revenue Leakage & Customer Churn Command Center")
+st.markdown("AI-powered SaaS billing auditor, XGBoost churn risk scoring, and automated retention playbooks.")
 
 col1, col2, col3, col4 = st.columns(4)
-col1.metric("Accounts Shown", f"{len(filtered_df):,}")
+col1.metric("Accounts Audited", f"{len(filtered_df):,}")
 col2.metric("Monthly Revenue Leaked", f"${filtered_df['total_leakage'].sum():,.2f}")
-col3.metric("High-Risk Accounts", f"{(filtered_df['risk_tier'] == 'High Risk').sum():,}")
+col3.metric("Critical & High-Risk Accounts", f"{filtered_df['health_tier'].isin(['Critical', 'High Risk']).sum():,}")
 col4.metric("Annual Revenue at Risk", f"${filtered_df['annual_revenue_at_risk'].sum():,.2f}")
 
 st.divider()
 
-chart_col1, chart_col2 = st.columns(2)
-with chart_col1:
-    st.subheader("Monthly Revenue Leaked by Root Cause")
-    leak_summary = filtered_df[filtered_df["total_leakage"] > 0].groupby("leakage_reason")["total_leakage"].sum().sort_values(ascending=False)
-    if not leak_summary.empty:
-        st.bar_chart(leak_summary)
-    else:
-        st.info("No revenue leakage in the current filter selection.")
+# Two-Tab Layout inspired by Enterprise RevOps Platforms
+tab1, tab2 = st.tabs(["💰 Revenue & Billing Audit", "🩺 Customer Health & Retention Playbook"])
 
-with chart_col2:
-    st.subheader("Annual Revenue at Risk by Plan")
-    plan_risk = filtered_df.groupby("plan")["annual_revenue_at_risk"].sum().sort_values(ascending=False)
-    st.bar_chart(plan_risk)
+with tab1:
+    c1, c2 = st.columns(2)
+    with c1:
+        st.subheader("Monthly Revenue Leaked by Root Cause")
+        leak_summary = filtered_df[filtered_df["total_leakage"] > 0].groupby("leakage_reason")["total_leakage"].sum().sort_values(ascending=False)
+        if not leak_summary.empty:
+            st.bar_chart(leak_summary)
+        else:
+            st.info("No revenue leakage in the current filter selection.")
+    with c2:
+        st.subheader("Annual Revenue at Risk by Subscription Plan")
+        plan_risk = filtered_df.groupby("plan")["annual_revenue_at_risk"].sum().sort_values(ascending=False)
+        st.bar_chart(plan_risk)
+
+with tab2:
+    c3, c4 = st.columns(2)
+    with c3:
+        st.subheader("Customer Distribution by 5-Tier Health Score")
+        tier_counts = filtered_df["health_tier"].value_counts().reindex(["Critical", "High Risk", "At Risk", "Watch", "Healthy"]).fillna(0)
+        st.bar_chart(tier_counts)
+    with c4:
+        st.subheader("Top Recommended Interventions")
+        action_counts = filtered_df["recommended_action"].value_counts().head(6)
+        st.bar_chart(action_counts)
 
 st.divider()
 
 st.subheader("Prioritized Retention & Billing Recovery Queue")
-display_cols = ["customer_id", "plan", "risk_tier", "churn_probability", "total_leakage", "annual_revenue_at_risk", "churn_drivers", "leakage_reason"]
-st.dataframe(filtered_df[display_cols].sort_values(by="annual_revenue_at_risk", ascending=False), width="stretch", hide_index=True)
+display_cols = [
+    "customer_id", "plan", "health_tier", "churn_score_100",
+    "total_leakage", "annual_revenue_at_risk", "churn_drivers",
+    "leakage_reason", "recommended_action"
+]
+st.dataframe(
+    filtered_df[display_cols].sort_values(by="annual_revenue_at_risk", ascending=False),
+    width="stretch",
+    hide_index=True
+)
 
 st.download_button(
-    label="Download Filtered Action Plan (CSV)",
+    label="Download Full Action & Intervention Plan (CSV)",
     data=filtered_df[display_cols].to_csv(index=False).encode("utf-8"),
-    file_name="filtered_retention_action_plan.csv",
+    file_name="revops_action_playbook.csv",
     mime="text/csv"
 )
